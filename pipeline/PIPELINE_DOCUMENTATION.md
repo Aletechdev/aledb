@@ -125,7 +125,10 @@ blob_service_client = BlobServiceClient(
 **Configuration:**
 - **Pool ID**: Same as run name
 - **VM Image**: Custom Ubuntu 24.04 image with Docker pre-installed
-  - Image path: `/subscriptions/.../ensembleamp/images/eAMP_Ubuntu24.04_open/versions/2.6.2`
+  - Image path: `/subscriptions/.../ensembleamp/images/eAMP_Ubuntu24.04_open/versions/2.6.4`
+  - The version is **not set in this repo**: the web container reads it from `AZURE_VIRTUAL_MACHINE_ID`
+    in `.docker/one.env` on the server. The line above is a copy (2.6.4 since 2026-11); the env file is
+    what the pools use. After changing it, recreate the web container.
 - **VM Size**: User-selected (STANDARD_E2ds_V5 / E4ds_V5 / E8ds_V5)
 - **Auto-scaling**: Scales up to one VM per sample, scales down on completion
 
