@@ -8,6 +8,25 @@ configuration files live under `ops/host/` (see its README for the working rule)
 Do not record secrets here. Paths and settings are fine; passwords, keys and
 tokens are not.
 
+## 2026-11-30
+
+- **Batch pool VM image 2.6.2 → 2.6.4.** `AZURE_VIRTUAL_MACHINE_ID` in `.docker/one.env`
+  (git-ignored) now ends in `versions/2.6.4`; the web container was recreated to pick it up.
+  Reason: 2.6.4 is 2.6.2 with the eMudhra / emSign root certificates removed from the trust
+  store. Do not use 2.6.3. The version number on that line is the only change in the file.
+  Verify: `sudo docker exec aledb-web printenv AZURE_VIRTUAL_MACHINE_ID`. Pipeline run 362 on
+  2.6.4 gave the same calls as run 352 on 2.6.2 (`scripts/compare_pipeline_outputs.py`).
+  Undo: set the line back to `versions/2.6.2` and recreate the container.
+- **How the container was recreated.** A restart does not re-read the env file. In the `aledb`
+  tmux session: Ctrl-C on the running `docker-compose up`, then `docker compose down`, then
+  `sudo docker-compose -f docker-compose-prod-asgi-host-nginx.yml up --build`. Without the
+  `down`, the build failed. Check afterwards that the secret key is unchanged (nobody logged
+  out); it was.
+- **Stale `docker-compose up` removed.** A second `docker-compose up` from 2026-02-05 was
+  suspended (Ctrl-Z) in the same tmux pane. It was ended with `sudo kill -9 <pids>` before the
+  recreate. A plain `kill`, `fg` + Ctrl-C, or closing the pane would have made it stop the
+  running containers. Verify: `pgrep -af docker-compose` shows one `up` only.
+
 ## 2026-09-28
 
 - **Weekly traffic report scheduled.** New `/etc/cron.d/aledb-traffic-report`
