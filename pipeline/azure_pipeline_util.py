@@ -166,6 +166,18 @@ def build_sas_url(
     return f"{base_url}{container_name}?{sas_token}"
 
 
+def sample_name_from_csv(csv_key):
+    return re.sub('[^a-zA-Z0-9\n\\+\.]', '-',
+                  csv_key.split("/")[-1].replace(".csv", "").replace("+", "-"))
+
+
+def batch_task_id(sample_name):
+    # Azure Batch rejects task ids longer than 64 characters, and the web app
+    # does not show that rejection, so the sample silently never runs. Keep the
+    # tail: the A-F-I-R part at the end is what tells samples apart.
+    return sample_name[-64:].lstrip('-')
+
+
 def run_pipeline(directory, run_name, vm_size):
     batch_account_key = config.BATCH_ACCOUNT_KEY
     batch_account_name = config.BATCH_ACCOUNT_NAME
@@ -187,7 +199,16 @@ def run_pipeline(directory, run_name, vm_size):
         credentials,
         batch_url=batch_service_url)
     samples = get_pipeline_inputs_from_directory(directory=directory).items()
-    # get the number of samples to run
+
+    # Refuse before any pool or job exists if two samples would share a task id.
+    task_ids = {}
+    for csv_key, _ in samples:
+        sample_name = sample_name_from_csv(csv_key)
+        task_id = batch_task_id(sample_name)
+        if task_id in task_ids:
+            raise ValueError("samples {} and {} would get the same Batch task id {}; nothing was submitted".format(
+                task_ids[task_id], sample_name, task_id))
+        task_ids[task_id] = sample_name
 
     create_pool(batch_client=batch_client, pool_id=run_name, vm_count=len(samples), vm_size=str(vm_size))
 
@@ -209,8 +230,7 @@ def run_pipeline(directory, run_name, vm_size):
                                              days=7)))
 
     for csv_key, input_files in samples:
-        sample_name = re.sub('[^a-zA-Z0-9\n\\+\.]', '-',
-                             csv_key.split("/")[-1].replace(".csv", "").replace("+", "-"))
+        sample_name = sample_name_from_csv(csv_key)
 
         output_file_path = '{}/alemutpipe-outputs/{}.tar.gz'.format(directory, sample_name)
         command = "/bin/bash -c \"sudo docker run --rm --network none -v $AZ_BATCH_TASK_WORKING_DIR/{}:/var/data -t --name amp{} " \
@@ -219,8 +239,12 @@ def run_pipeline(directory, run_name, vm_size):
                   "$AZ_BATCH_TASK_WORKING_DIR/{}/alemutpipe-outputs/{}.tar.gz\"".format(directory, sample_name,
                                                                                         directory,
                                                                                         directory, sample_name)
+        # Output file names above and below keep the full sample name; only the
+        # Batch task id is shortened. display_name carries the full name.
+        task_id = batch_task_id(sample_name)
         tasks.append(batchmodels.TaskAddParameter(
-            id=sample_name,
+            id=task_id,
+            display_name=sample_name,
             user_identity=batchmodels.UserIdentity(
                 auto_user=batchmodels.AutoUserSpecification(
                     scope=batchmodels.AutoUserScope.pool,
