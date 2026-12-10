@@ -2,8 +2,9 @@
 
 A run submitted from the Pipeline page creates one Batch pool, one job and one task per
 sample. The pool is billed per node for as long as nodes exist, whether or not they do
-useful work. These guards make sure a pool cannot stay up indefinitely. All three are
-enforced by Azure Batch itself, so they hold even if the web server is down.
+useful work. Three guards keep a run that goes wrong from holding its nodes indefinitely, and
+the pool's autoscale formula keeps a finished pool at 0 nodes. All of it is enforced by Azure
+Batch itself, so it holds even if the web server is down.
 
 | Guard | What it stops | Default | Environment override |
 |---|---|---|---|
@@ -17,9 +18,16 @@ created with.
 
 ## How each guard behaves
 
-**Normal run.** The pool follows the number of waiting or running tasks, up to one node per
-sample, and scales to 0 within about ten minutes of the last task finishing. Nothing changes
-here.
+**Normal run.** For its first 5 minutes the pool asks for one node per sample. After that it
+follows the number of waiting or running tasks, up to one node per sample, and scales to 0
+within about ten minutes of the last task finishing.
+
+**Finished pool.** The pool stays at 0 nodes. Batch records the task count every 30 seconds and
+some of those records go missing now and then; the formula then uses the last count it has,
+which is 0 for a finished run. Before 2026-12-10 the formula asked for the starting number of
+nodes in that situation, at any age, so pools of finished runs started all their nodes again
+on most days (issue 91, case 3: about 3,150 DKK in November 2026). A task resubmitted in the
+portal still gets a node: the count goes above 0 and the pool follows it.
 
 **Task time limit.** Batch stops the task and marks it failed. Its `stdout` is still uploaded
 to the output container. The run page shows the failure reason. Other samples are unaffected.
@@ -27,11 +35,15 @@ to the output container. The run page shows the failure reason. Other samples ar
 **Stall rule.** If tasks have been waiting for the whole stall window and not one has been
 running during it, the pool scales to 0. The tasks stay queued and the pool stays at 0, so
 the run does not recover by itself: fix the cause (usually the node image or `amp.tar`) and
-resubmit under a new run name. Nodes take 5 to 15 minutes to become ready in a normal run, so
-60 minutes without a single running task means the nodes are not usable.
+resubmit under a new run name. The pool also stays at 0 while task counts for the stall window
+are missing, so a stalled pool does not start its nodes again. Nodes take 5 to 15 minutes to
+become ready in a normal run, so 60 minutes without a single running task means the nodes are not usable.
 
 **Job time limit.** Batch terminates the job and every task still waiting or running. With no
 tasks left the pool scales to 0. Set this above the task limit, or it cuts long samples short.
+The limit counts from the submission of the run and does not start again when a task is
+resubmitted in the portal: a task resubmitted on day 3 is cut off at 72 h, and after that the
+job accepts no more work, so submit a new run instead.
 
 ## Are the defaults right?
 
@@ -76,7 +88,8 @@ The job, the pool and the output folder all have the run name.
 | The run ended about 72 h after submission; samples that were waiting or running are failed | Job time limit | The job is `completed` with terminate reason `MaxWallClockTimeExpiry` | Find out why it took that long first (quota, a few very long samples). Raise `AZURE_BATCH_JOB_MAX_HOURS` only if the run is really that long |
 | A sample failed within minutes | Not a guard: the pipeline itself | The sample log: empty or a few lines means it failed before or at the start of `amp.sh` (input files, `amp.tar`, the container) | Fix and resubmit |
 | Samples wait 5 to 20 minutes before they start | Normal: node start | — | Nothing |
-| A run that finished days ago has nodes, or shows up in the bill | Not a guard: the formula starts nodes on a finished pool (issue 91, case 3) | Pool → Scale: resize times after the run ended | Delete the pool and job |
+| A sample starts again from the beginning, once or several times, in the first 10 to 25 minutes of its node; it looks like the node rebooted | Not a guard, and not a reboot or a memory problem: the automatic updates on a fresh node restart the Batch agent, the pool's start task runs again and stops Docker, and with it the running sample (`Aletechdev/aledb-azure-ops` pull request 21, `tasks/2026-12-batch-node-agent-restarts/`) | Pool → Nodes: a last boot time 10 to 25 minutes after the node was allocated, more than one task run and none succeeded. No error, retry or requeue on the task | Nothing: the sample is run again and finishes, up to about 25 minutes later. It ends with a node image that has the updates installed and the update timers off |
+| A run that finished days ago has nodes, or shows up in the bill | Not a guard: the pool was created before the formula was fixed and still starts nodes when task counts go missing (issue 91, case 3) | Pool → Scale: the formula has no `startingUp`; resize times after the run ended | Delete the pool and job |
 
 From the command line, with the run name as pool and job id:
 
@@ -89,12 +102,18 @@ az batch pool show --pool-id <run> --query '{nodes:currentDedicatedNodes, target
 
 ## What is not covered
 
-- **A finished pool starts nodes again.** When Batch has too few task-count samples, the formula
-  asks for the starting number of nodes, also when no task is left. Pools of finished runs were
-  billed about 3,150 DKK in November 2026 that way (issue 91, case 3). The guards above do not
-  stop it. Until the formula is fixed, delete the pool and job of every run when it is done:
-  `pipeline/scripts/stop_batch_run.py <run>` or `pipeline/scripts/cleanup_batch_pools.py` and
-  `pipeline/scripts/cleanup_batch_jobs.py`. They also count against the account quota.
+- **Pools created before the formula fix.** A pool keeps the formula it was created with. Pools
+  created before the fix was deployed still start their nodes when task counts go missing, so
+  delete them, and their jobs, when the run is done: `pipeline/scripts/stop_batch_run.py <run>`
+  or `pipeline/scripts/cleanup_batch_pools.py` and `pipeline/scripts/cleanup_batch_jobs.py`.
+- Empty pools and finished jobs are not deleted. With the fixed formula they cost nothing, but
+  they count against the account quota; the same scripts remove them. Deleting them
+  automatically is planned as a later change. It has to come with a change to the Pipeline
+  pages: the run page reads its task list from the Batch job, so a run whose job is deleted
+  shows nothing, and a failed sample can no longer be resubmitted in the portal.
+- The web server's clock is written into the formula as the pool's creation time. If that clock
+  were more than 5 minutes behind, a new pool would skip its start-up period and wait one
+  evaluation (5 minutes) longer for its nodes.
 - A pool where only some nodes fail to start keeps the failed nodes until the remaining
   tasks finish on the healthy ones.
 - Pools created by the `batch-amp` command-line tool have none of these guards.
