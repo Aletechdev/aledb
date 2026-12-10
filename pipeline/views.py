@@ -131,7 +131,11 @@ def run(request, id):
                 current_time = datetime.now(timezone.utc)
                 duration = current_time - task.execution_info.start_time
             elif task.execution_info.end_time:
-                duration = task.execution_info.end_time - task.execution_info.start_time
+                # A task ended before it started (job stopped or timed out) has no start time.
+                if task.execution_info.start_time:
+                    duration = task.execution_info.end_time - task.execution_info.start_time
+                else:
+                    duration = "N/A"
                 complete_count = complete_count+1
             else:
                 duration = "N/A"
