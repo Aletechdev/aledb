@@ -81,6 +81,65 @@ def get_pipeline_inputs_from_directory(directory):
     return input_dict
 
 
+# How often Batch re-evaluates a pool's autoscale formula. The formula also
+# uses it as the length of the start-up period, so the two must stay equal.
+AUTOSCALE_INTERVAL_MINUTES = 5
+
+
+def autoscale_formula(vm_count, stall_minutes=None, created=None):
+    """Autoscale formula for a run's pool.
+
+    created is the pool's creation time (UTC); it defaults to now, which is
+    right when the formula is built just before the pool is added.
+
+    Start-up: until the pool is one evaluation interval old it asks for one
+    node per sample, because Batch has no task counts for it yet.
+
+    After that the pool follows the number of pending tasks (waiting or
+    running), up to one node per sample, and drops to 0 when none are left.
+    When Batch has too few recent task counts, the last count it does have is
+    used. The earlier formula asked for the starting number of nodes in that
+    case, at any age, so a pool whose run was long finished started all its
+    nodes again whenever counts went missing (issue 91, case 3).
+
+    The pool also drops to 0 when the run is stalled: tasks have been waiting
+    for the whole stall window and not one has run. That is what a pool looks
+    like when its nodes fail their start task (they never accept work but are
+    still billed). Without this the pending tasks would hold the pool at full
+    size for ever. A stalled pool stays at 0, also while counts for the stall
+    window are missing; the run has to be resubmitted.
+
+    Batch evaluates the right-hand side of && and ?: only when it is needed
+    (checked against a pool on 2026-12-10), so GetSample(window, percent),
+    which fails the whole evaluation when samples are short, is safe behind
+    the GetSamplePercent checks.
+    """
+    if stall_minutes is None:
+        stall_minutes = config.POOL_STALL_MINUTES
+    if created is None:
+        created = datetime.datetime.utcnow()
+    return (
+        'startingNumberOfVMs = {n};maxNumberofVMs = {n};'
+        ' lifetime = time() - time("{created}");'
+        ' startingUp = lifetime < {i} * TimeInterval_Minute;'
+        ' pendingTaskSamplePercent = $PendingTasks.GetSamplePercent(180 * TimeInterval_Second);'
+        'pendingTaskSamples = startingUp ? startingNumberOfVMs'
+        ' : (pendingTaskSamplePercent < 70 ? max(0, $PendingTasks.GetSample(1))'
+        ' : avg($PendingTasks.GetSample(180 * TimeInterval_Second)));'
+        ' stallWindow = {m} * TimeInterval_Minute;'
+        'stallKnown = $RunningTasks.GetSamplePercent(stallWindow) >= 90'
+        ' && $PendingTasks.GetSamplePercent(stallWindow) >= 90;'
+        ' stalled = stallKnown'
+        ' ? (max($RunningTasks.GetSample(stallWindow, 90)) == 0'
+        ' && min($PendingTasks.GetSample(stallWindow, 90)) > 0)'
+        ' : (lifetime > stallWindow && $TargetDedicatedNodes == 0 && pendingTaskSamples > 0);'
+        ' $TargetDedicatedNodes = startingUp ? startingNumberOfVMs'
+        ' : (stalled ? 0 : min(maxNumberofVMs, pendingTaskSamples));'
+        ' $NodeDeallocationOption = taskcompletion;'
+    ).format(n=vm_count, m=stall_minutes, i=AUTOSCALE_INTERVAL_MINUTES,
+             created=created.strftime('%Y-%m-%dT%H:%M:%SZ'))
+
+
 def create_pool(
         batch_client: BatchServiceClient,
         pool_id: str,
@@ -93,9 +152,8 @@ def create_pool(
             node_agent_sku_id=config.NODE_AGENT_SKU_ID),
         vm_size=vm_size,
         enable_auto_scale=True,
-        auto_scale_formula='startingNumberOfVMs = {};maxNumberofVMs = {}; pendingTaskSamplePercent = $PendingTasks.GetSamplePercent(180 * TimeInterval_Second);pendingTaskSamples = pendingTaskSamplePercent < 70 ? startingNumberOfVMs : avg($PendingTasks.GetSample(180 *TimeInterval_Second)); $TargetDedicatedNodes=min(maxNumberofVMs, pendingTaskSamples); $NodeDeallocationOption= taskcompletion;'.format(
-            vm_count, vm_count),
-        auto_scale_evaluation_interval=datetime.timedelta(minutes=5),
+        auto_scale_formula=autoscale_formula(vm_count),
+        auto_scale_evaluation_interval=datetime.timedelta(minutes=AUTOSCALE_INTERVAL_MINUTES),
         start_task=batchmodels.StartTask(
             # This startup script relocates Docker's storage directory from the default
             # /var/lib/docker (which uses the limited OS disk) to /mnt/docker (on the larger
@@ -140,9 +198,14 @@ def create_job(
         batch_client: BatchServiceClient,
         job_id: str,
         pool_id: str):
+    # Backstop for anything the other guards miss: Batch ends the job, and with
+    # it every task that is still waiting or running, once the limit is reached.
+    # With no tasks left the pool scales to 0.
     job = batchmodels.JobAddParameter(
         id=job_id,
-        pool_info=batchmodels.PoolInformation(pool_id=pool_id))
+        pool_info=batchmodels.PoolInformation(pool_id=pool_id),
+        constraints=batchmodels.JobConstraints(
+            max_wall_clock_time=datetime.timedelta(hours=config.JOB_MAX_WALL_CLOCK_HOURS)))
 
     batch_client.job.add(job)
 
@@ -251,6 +314,9 @@ def run_pipeline(directory, run_name, vm_size):
                     elevation_level=batchmodels.ElevationLevel.admin)),
             command_line=command,
             resource_files=input_files,
+            # A sample that hangs would otherwise keep its node, and the bill, for ever.
+            constraints=batchmodels.TaskConstraints(
+                max_wall_clock_time=datetime.timedelta(hours=config.TASK_MAX_WALL_CLOCK_HOURS)),
             output_files=[batchmodels.OutputFile(
                 file_pattern=output_file_path,
                 destination=batchmodels.OutputFileDestination(

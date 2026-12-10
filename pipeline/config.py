@@ -52,6 +52,27 @@ RESOURCE = "https://batch.core.windows.net/"
 CLIENT_ID = os.environ["AZURE_CLIENT_ID"]
 SECRET = os.environ["AZURE_CLIENT_SECRET"]
 
+# Cost guards for runs submitted from the web app (docs/operations/batch-cost-guards.md).
+# Optional environment overrides; the defaults apply when a variable is unset.
+#   AZURE_BATCH_TASK_MAX_HOURS       a sample still running after this is stopped by Batch
+#   AZURE_BATCH_JOB_MAX_HOURS        the whole run is stopped after this, started or not
+#   AZURE_BATCH_POOL_STALL_MINUTES   tasks waiting this long with none running: pool goes to 0 nodes
+def _positive_number(name, default, cast=float):
+    # An unset or empty variable means the default. Anything else must be a
+    # number above 0: a limit of 0 would end every run at once.
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    value = cast(raw)
+    if value <= 0:
+        raise ValueError("{} must be greater than 0, got {!r}".format(name, raw))
+    return value
+
+
+TASK_MAX_WALL_CLOCK_HOURS = _positive_number("AZURE_BATCH_TASK_MAX_HOURS", 48)
+JOB_MAX_WALL_CLOCK_HOURS = _positive_number("AZURE_BATCH_JOB_MAX_HOURS", 72)
+POOL_STALL_MINUTES = _positive_number("AZURE_BATCH_POOL_STALL_MINUTES", 60, int)
+
 # for actual use. edit as necessary
 VM_SIZE_PROGRESSION = [('Dv2', 1), ('Dv2', 2), ('Dv2', 3)]
 
