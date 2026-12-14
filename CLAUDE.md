@@ -2,7 +2,10 @@
 
 ## Git
 - Remote is SSH (`git@github.com:Aletechdev/aledb.git`) — switched from HTTPS at some point on 2026-06-04 or earlier
-- `git push` and `git pull` must be run by the user from their interactive terminal — that shell has SSH keys + `known_hosts` for `github.com`; Claude Code's session does not (you'll see "Host key verification failed" if you try `git fetch`/`push` from a Claude Code tool call)
+- `git fetch`, `pull` and `push` work from the user's terminal and, since 2026-12-14, from a Claude Code session in this checkout. Two things make that work:
+  - Host key: `~/.ssh/known_hosts` (root-owned) has no `github.com` entry, so GitHub's host keys are in `~/.ssh/known_hosts_github` and this checkout's `.git/config` has `core.sshCommand = ssh -o 'UserKnownHostsFile=~/.ssh/known_hosts_github ~/.ssh/known_hosts'`. That setting is local to this checkout and is lost on a fresh clone. "Host key verification failed" means it is missing; see `docs/operations/host-changelog.md`, 2026-12-14.
+  - Login: the SSH agent that VS Code forwards from the user's computer. No key on this VM opens GitHub (the old `~/.ssh/id_ed25519` was removed from the GitHub account on 2026-12-14). So git over SSH works only while the user is connected; "Permission denied (publickey)" means no agent is forwarded, and nothing unattended (cron) can fetch or push.
+- Ask before pushing from a session. `gh` (HTTPS token) keeps working for pull requests, issues and `gh api` either way.
 - The previous HTTPS-era note said "do not switch to SSH — may affect other users on this server"; the switch happened anyway and prod git operations are working. If anyone else on the server pushes/pulls and hits issues, the fallback is `git -C /var/www/aledb remote set-url origin https://github.com/Aletechdev/aledb.git`
 
 ## Weekly traffic report

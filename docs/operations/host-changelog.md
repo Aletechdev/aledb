@@ -8,6 +8,26 @@ configuration files live under `ops/host/` (see its README for the working rule)
 Do not record secrets here. Paths and settings are fine; passwords, keys and
 tokens are not.
 
+## 2026-12-14
+
+- **git over SSH from `/var/www/aledb` no longer needs a `github.com` line in `~/.ssh/known_hosts`.**
+  That file is owned by root and has no entry for GitHub, so `git fetch` failed with "Host key
+  verification failed" in any shell that did not get the host key another way. New file
+  `/home/aleadmin/.ssh/known_hosts_github` holds GitHub's three public host keys, taken from
+  `gh api meta` (HTTPS), and the checkout's `.git/config` has
+  `core.sshCommand = ssh -o 'UserKnownHostsFile=~/.ssh/known_hosts_github ~/.ssh/known_hosts'`.
+  Only this checkout is affected. Verify: `git -C /var/www/aledb ls-remote --heads origin master`;
+  the fingerprints from `ssh-keygen -lf ~/.ssh/known_hosts_github` are the ones GitHub publishes
+  in its documentation. Undo: `git -C /var/www/aledb config --unset core.sshCommand` and delete
+  the file. If GitHub changes a host key, write the file again from `gh api meta`.
+- **The VM's own SSH key no longer opens GitHub.** `/home/aleadmin/.ssh/id_ed25519` (from
+  2025-05-26, no passphrase) was registered on a personal GitHub account and was removed from
+  that account. The file is still on disk. git over SSH now authenticates only through the SSH
+  agent a user forwards from their own computer, so it works only while that user is connected
+  and nothing unattended can fetch or push. Verify: `ssh -o IdentityAgent=none -T git@github.com`
+  answers "Permission denied (publickey)". If unattended access is needed later, add a deploy
+  key to the repository; do not put an account key on the VM again.
+
 ## 2026-11-30
 
 - **Batch pool VM image 2.6.2 → 2.6.4.** `AZURE_VIRTUAL_MACHINE_ID` in `.docker/one.env`
