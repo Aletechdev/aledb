@@ -30,7 +30,8 @@ on most days (issue 91, case 3: about 3,150 DKK in November 2026). A task resubm
 portal still gets a node: the count goes above 0 and the pool follows it.
 
 **Task time limit.** Batch stops the task and marks it failed. Its `stdout` should still be
-uploaded to the output container; this has not been seen on a real run yet. The run page shows the failure reason. Other samples are unaffected.
+uploaded to the output container; this has not been seen on a real run yet. The run page shows
+the failure reason. Other samples are unaffected.
 
 **Stall rule.** If tasks have been waiting for the whole stall window and not one has been
 running during it, the pool scales to 0. The tasks stay queued and the pool stays at 0, so
@@ -44,7 +45,7 @@ tasks left the pool scales to 0. Set this above the task limit, or it cuts long 
 The limit counts from the submission of the run and does not start again when a task is
 resubmitted in the portal: a task resubmitted on day 3 is cut off at 72 h, and after that the
 job accepts no more work, so submit a new run instead. Every job ends this way 72 h after
-submission, also a run that finished normally hours earlier (first seen 2026-12-13); see
+submission, also a run that finished normally long before (first seen 2026-12-13); see
 "After a run" below for what is left then.
 
 ## Are the defaults right?
