@@ -28,6 +28,18 @@ tokens are not.
   image was built and tested on two nodes), the sizes `E4ds_v5` and `E8ds_v5`, and the upload
   of results into ALEdb. Look at the nodes of the next real run: each should have a last boot
   time within a minute or two of its allocation, and one task run per sample.
+- **The other places that name the image, same day.** The switch to 2.6.5 is complete:
+  - `batch-amp` (command-line tool) names 2.6.5 from version 1.1.2 (`Aletechdev/batch-amp`
+    pull request 16). Tested with the tool: one `ZL_test` sample, pool image 2.6.5, exit 0,
+    calls identical to run 352.
+  - Image gallery `ensembleamp`, image `eAMP_Ubuntu24.04_open`: 2.6.5 is no longer excluded
+    from "latest", so "latest" is 2.6.5; 2.6.4 is now excluded from "latest" and stays in the
+    gallery as the version to go back to; 2.6.2 has been removed. The gallery now holds 2.6.1,
+    2.6.4 and 2.6.5. Neither the web app nor `batch-amp` uses "latest": both name the version.
+  - Because 2.6.2 is gone, the undo step of the 2026-11-30 entry below (back to
+    `versions/2.6.2`) no longer works. The version to go back to is 2.6.4.
+  - Verify the gallery: Azure portal → Azure compute gallery `ensembleamp` →
+    `eAMP_Ubuntu24.04_open` → Versions. `az` is not installed on this server.
 - **How the container was recreated.** As on 2026-11-30, with `docker-compose` (v1) for every
   step. In the `aledb` tmux session: Ctrl-C on the running `docker-compose up`, then
   `sudo docker-compose -f docker-compose-prod-asgi-host-nginx.yml down`, then
