@@ -10,6 +10,31 @@ tokens are not.
 
 ## 2026-12-14
 
+- **Batch pool VM image 2.6.4 → 2.6.5.** `AZURE_VIRTUAL_MACHINE_ID` in `.docker/one.env`
+  (git-ignored) now ends in `versions/2.6.5`; the web container was recreated to pick it up
+  (issue 98). Reason: on 2.6.4 every fresh node installed about 200 Ubuntu updates in its first
+  10 to 25 minutes, which restarted the Batch agent and, through the pool's start task, a sample
+  that was already running. 2.6.5 is 2.6.4 with those updates installed and the automatic
+  updates off. The version number on that line is the only change in the file. Pools of runs
+  submitted before the change keep 2.6.4.
+  Verify: `sudo docker exec aledb-web printenv AZURE_VIRTUAL_MACHINE_ID`.
+  Undo: set the line back to `versions/2.6.4` and recreate the container.
+- **Test of 2.6.5 through the Pipeline page.** Run 367, one sample on one `Standard_E2ds_v5`
+  node, input folder `ZL_test`: the pool had image 2.6.5; the sample started 4.0 minutes after
+  the pool was created and ran once (start task once, no retry or requeue, node booted once);
+  pipeline time 12 min 33 s; calls identical to run 352 on 2.6.2
+  (`scripts/compare_pipeline_outputs.py`, 12 `.gd` files); the pool was at 0 nodes 6 minutes
+  after the sample ended. Not covered: more than one node in a run started from the page (the
+  image was built and tested on two nodes), the sizes `E4ds_v5` and `E8ds_v5`, and the upload
+  of results into ALEdb. Look at the nodes of the next real run: each should have a last boot
+  time within a minute or two of its allocation, and one task run per sample.
+- **How the container was recreated.** As on 2026-11-30, with `docker-compose` (v1) for every
+  step. In the `aledb` tmux session: Ctrl-C on the running `docker-compose up`, then
+  `sudo docker-compose -f docker-compose-prod-asgi-host-nginx.yml down`, then
+  `sudo docker-compose -f docker-compose-prod-asgi-host-nginx.yml up --build`, then detach from
+  tmux. The site answered 502 for about a minute and a half (14:33:39 to 14:35:14 UTC). `down`
+  also recreates the Redis container. Checked afterwards: the secret key is unchanged (nobody
+  logged out), port 8000 is bound to `127.0.0.1`, one `docker-compose up` only.
 - **git over SSH from `/var/www/aledb` no longer needs a `github.com` line in `~/.ssh/known_hosts`.**
   That file is owned by root and has no entry for GitHub, so `git fetch` failed with "Host key
   verification failed" in any shell that did not get the host key another way. New file
