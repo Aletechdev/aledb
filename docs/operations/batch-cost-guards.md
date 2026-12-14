@@ -29,8 +29,8 @@ nodes in that situation, at any age, so pools of finished runs started all their
 on most days (issue 91, case 3: about 3,150 DKK in November 2026). A task resubmitted in the
 portal still gets a node: the count goes above 0 and the pool follows it.
 
-**Task time limit.** Batch stops the task and marks it failed. Its `stdout` is still uploaded
-to the output container. The run page shows the failure reason. Other samples are unaffected.
+**Task time limit.** Batch stops the task and marks it failed. Its `stdout` should still be
+uploaded to the output container; this has not been seen on a real run yet. The run page shows the failure reason. Other samples are unaffected.
 
 **Stall rule.** If tasks have been waiting for the whole stall window and not one has been
 running during it, the pool scales to 0. The tasks stay queued and the pool stays at 0, so
@@ -43,7 +43,9 @@ become ready in a normal run, so 60 minutes without a single running task means 
 tasks left the pool scales to 0. Set this above the task limit, or it cuts long samples short.
 The limit counts from the submission of the run and does not start again when a task is
 resubmitted in the portal: a task resubmitted on day 3 is cut off at 72 h, and after that the
-job accepts no more work, so submit a new run instead.
+job accepts no more work, so submit a new run instead. Every job ends this way 72 h after
+submission, also a run that finished normally hours earlier (first seen 2026-12-13); see
+"After a run" below for what is left then.
 
 ## Are the defaults right?
 
@@ -85,7 +87,7 @@ The job, the pool and the output folder all have the run name.
 |---|---|---|---|
 | One sample failed after running about 48 h; the others are fine | Task time limit | The task's start and end time are the limit apart; its failure information names the time limit | Look at the end of the sample log for where it stood. A hang: fix the cause and resubmit the sample. A sample that really needs longer: raise `AZURE_BATCH_TASK_MAX_HOURS` (and the job limit above it), restart the container, resubmit |
 | About an hour after submission no sample has started, and the pool has 0 nodes | Stall rule: the nodes never became usable | Pool → Scale: the last evaluation shows `stalled=true`. Once the nodes are gone their errors are too, so to see the cause make a one-node pool with the same image and look at its start task | Fix the cause (usually the node image or `amp.tar`). The run does not recover: delete its pool and job, resubmit under a new run name |
-| The run ended about 72 h after submission; samples that were waiting or running are failed | Job time limit | The job is `completed` with terminate reason `MaxWallClockTimeExpiry` | Find out why it took that long first (quota, a few very long samples). Raise `AZURE_BATCH_JOB_MAX_HOURS` only if the run is really that long |
+| The run ended about 72 h after submission; samples that were waiting or running are failed | Job time limit | Tasks ended at the moment the job did, 72 h after it was created. The terminate reason `MaxWallClockTimeExpiry` alone does not show it: every job older than 72 h has it, also a run that finished normally | Find out why it took that long first (quota, a few very long samples). Raise `AZURE_BATCH_JOB_MAX_HOURS` only if the run is really that long |
 | A sample failed within minutes | Not a guard: the pipeline itself | The sample log: empty or a few lines means it failed before or at the start of `amp.sh` (input files, `amp.tar`, the container) | Fix and resubmit |
 | Samples wait 5 to 20 minutes before they start | Normal: node start | — | Nothing |
 | A sample starts again from the beginning, once or several times, in the first 10 to 25 minutes of its node; it looks like the node rebooted | Not a guard, and not a reboot or a memory problem: the automatic updates on a fresh node restart the Batch agent, the pool's start task runs again and stops Docker, and with it the running sample (`Aletechdev/aledb-azure-ops` pull request 21, `tasks/2026-12-batch-node-agent-restarts/`) | Pool → Nodes: a last boot time 10 to 25 minutes after the node was allocated, more than one task run and none succeeded. No error, retry or requeue on the task | Nothing: the sample is run again and finishes, up to about 25 minutes later. It ends with a node image that has the updates installed and the update timers off |
@@ -99,6 +101,39 @@ az batch job show --job-id <run> --query '{state:state, reason:executionInfo.ter
 az batch task list --job-id <run> --query '[].{id:id, state:state, start:executionInfo.startTime, end:executionInfo.endTime, exit:executionInfo.exitCode, failure:executionInfo.failureInfo}'
 az batch pool show --pool-id <run> --query '{nodes:currentDedicatedNodes, target:targetDedicatedNodes, lastEvaluation:autoScaleRun}'
 ```
+
+## After a run: what is left, and for how long
+
+A finished run leaves its pool and its job in the Batch account. Neither costs anything, and
+neither is removed automatically (see "What is not covered").
+
+**72 h after submission the job is ended by its time limit**, whether the run failed or
+finished normally. From then on no task of it can be resubmitted in the Azure portal: a failed
+sample needs a new run. Until then a failed task can be resubmitted in the portal, and the pool
+starts a node for it. The task records stay readable after the job has ended.
+
+What can still be looked at, and what removes it:
+
+| Evidence | Where | Gone when |
+|---|---|---|
+| Each sample's pipeline log, `<run>/<sample>_out.txt` | Output container | Never, unless deleted |
+| Result archives | Output container | Never, unless deleted |
+| Task records: state, start and end time, exit code, failure reason | The Batch job | The job is deleted. The 72 h limit does not remove them |
+| Why the job ended (terminate reason) | The Batch job | The job is deleted |
+| The pool's formula and its latest autoscale evaluation | The pool | The pool is deleted. Only the latest evaluation is kept, never the history |
+| Files on a node: output of the start task, the live log of a running task, system logs | The node | The node is removed, about ten minutes after its sample has finished |
+
+So:
+
+- Delete the pool and job of a failed run only after it has been looked at: the task records go
+  with the job. The run page of the web app reads them from the job as well.
+- Anything that needs the node itself has to be collected while the node exists, which is
+  during the run. Afterwards only the sample log in the output container is left of what
+  happened on it. A task that only reports, added to the run's pool through a separate job, can
+  collect it without touching the run (done on 2026-12-10, `Aletechdev/aledb-azure-ops` pull
+  request 21).
+- A sample that never started has no log in the output container. Its task record is the only
+  trace.
 
 ## What is not covered
 
