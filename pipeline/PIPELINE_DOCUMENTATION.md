@@ -120,7 +120,7 @@ blob_service_client = BlobServiceClient(
 
 ### Phase 3: Azure Batch Pool Creation
 
-🖥️ **Function**: `create_pool()` ([pipeline/azure_pipeline_util.py:82-135](pipeline/azure_pipeline_util.py#L82-L135))
+🖥️ **Function**: `create_pool()` (`pipeline/azure_pipeline_util.py`)
 
 **Configuration:**
 - **Pool ID**: Same as run name
@@ -131,6 +131,11 @@ blob_service_client = BlobServiceClient(
     what the pools use. After changing it, recreate the web container.
 - **VM Size**: User-selected (STANDARD_E2ds_V5 / E4ds_V5 / E8ds_V5)
 - **Auto-scaling**: Scales up to one VM per sample, scales down on completion
+- **Network**: the pool definition denies port 22 from the internet (`pool_network_configuration()`,
+  issue #101). Without that rule Batch gives the SSH port of every node a public address, because
+  `azure-batch` 14 uses an API version from before 2024-07-01. Nothing connects to the nodes over SSH.
+  Check on a live pool: `az batch node list --pool-id <pool> ... --query "[].endpointConfiguration.inboundEndpoints"`
+  gives the address and port; a connection to it must time out.
 
 **Startup Script** (runs on each VM):
 ```bash

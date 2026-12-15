@@ -140,6 +140,36 @@ def autoscale_formula(vm_count, stall_minutes=None, created=None):
              created=created.strftime('%Y-%m-%dT%H:%M:%SZ'))
 
 
+def pool_network_configuration():
+    """Close the SSH port of the nodes to the internet (issue 101).
+
+    With the API version azure-batch 14 uses, Batch maps port 22 of every node to a
+    public address unless the pool says otherwise. Nothing connects to the nodes over
+    SSH: this app talks to the Batch service only. The rule is unnecessary from API
+    version 2024-07-01 (azure-batch 15), which has no such mapping by default.
+
+    The front-end range is 2000 ports, twice the node limit of a pool: the
+    documentation does not say what happens when a pool has more nodes than ports.
+    The numbers themselves do not matter, since the ports are denied.
+    """
+    return batchmodels.NetworkConfiguration(
+        endpoint_configuration=batchmodels.PoolEndpointConfiguration(
+            inbound_nat_pools=[batchmodels.InboundNATPool(
+                name="SSH",
+                protocol="tcp",
+                backend_port=22,
+                frontend_port_range_start=4000,
+                frontend_port_range_end=5999,
+                network_security_group_rules=[batchmodels.NetworkSecurityGroupRule(
+                    priority=170,
+                    access="deny",
+                    source_address_prefix="Internet",
+                )],
+            )],
+        ),
+    )
+
+
 def create_pool(
         batch_client: BatchServiceClient,
         pool_id: str,
@@ -154,6 +184,7 @@ def create_pool(
         enable_auto_scale=True,
         auto_scale_formula=autoscale_formula(vm_count),
         auto_scale_evaluation_interval=datetime.timedelta(minutes=AUTOSCALE_INTERVAL_MINUTES),
+        network_configuration=pool_network_configuration(),
         start_task=batchmodels.StartTask(
             # This startup script relocates Docker's storage directory from the default
             # /var/lib/docker (which uses the limited OS disk) to /mnt/docker (on the larger
