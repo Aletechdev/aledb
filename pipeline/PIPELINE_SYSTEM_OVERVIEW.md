@@ -80,6 +80,7 @@ over SSH to the host, not through a volume.
 VM Image: Custom Ubuntu 24.04 with Docker
 Auto-scales: 1 VM per sample
 Startup: Moves Docker to ephemeral disk, loads aletechdev/amp image
+Network: SSH (port 22) of the nodes is closed to the internet
 ```
 
 #### Job Creation

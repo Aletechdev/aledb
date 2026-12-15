@@ -4,7 +4,7 @@ from unittest import mock
 from django.test import SimpleTestCase
 
 from pipeline import config
-from pipeline.azure_pipeline_util import AUTOSCALE_INTERVAL_MINUTES, autoscale_formula, create_job
+from pipeline.azure_pipeline_util import AUTOSCALE_INTERVAL_MINUTES, autoscale_formula, create_job, create_pool
 
 
 class AutoscaleFormulaTests(SimpleTestCase):
@@ -72,3 +72,20 @@ class JobConstraintTests(SimpleTestCase):
         self.assertEqual(job.constraints.max_wall_clock_time,
                          datetime.timedelta(hours=config.JOB_MAX_WALL_CLOCK_HOURS))
         self.assertEqual(job.pool_info.pool_id, 'run')
+
+
+class PoolNetworkTests(SimpleTestCase):
+
+    def test_pool_denies_ssh_from_the_internet(self):
+        # Issue 101: without this, port 22 of every node answers on a public address.
+        client = mock.Mock()
+        create_pool(batch_client=client, pool_id='run', vm_size='STANDARD_E2ds_V5', vm_count=3)
+        pool = client.pool.add.call_args[0][0]
+        nat_pools = pool.network_configuration.endpoint_configuration.inbound_nat_pools
+        self.assertEqual(len(nat_pools), 1)
+        self.assertEqual(nat_pools[0].backend_port, 22)
+        self.assertEqual(nat_pools[0].protocol, 'tcp')
+        ports = nat_pools[0].frontend_port_range_end - nat_pools[0].frontend_port_range_start + 1
+        self.assertGreaterEqual(ports, config.DEDICATED_POOL_NODE_COUNT_LIMIT)
+        rules = nat_pools[0].network_security_group_rules
+        self.assertEqual([(r.access, r.source_address_prefix) for r in rules], [('deny', 'Internet')])
