@@ -8,6 +8,29 @@ configuration files live under `ops/host/` (see its README for the working rule)
 Do not record secrets here. Paths and settings are fine; passwords, keys and
 tokens are not.
 
+## 2026-12-15
+
+- **Batch pools no longer expose SSH.** Code change in git (`68c57f92`, issue 101): the pool
+  definition denies port 22 from the internet. Listed here because it took effect only with
+  the restart of the web container at 10:50 UTC (`docker-compose ... restart web`). Reason:
+  with `azure-batch` 14, Batch gave the SSH port of every node a public address, and the SSH
+  server answered from outside. Pools of runs submitted before the restart keep the open port
+  until they are deleted. Undo: revert the commit and restart the web container.
+- **Test of the rule on three nodes.** Run 368, three samples on three `Standard_E2ds_v5`
+  nodes, input folder `ZL_test_multinode` (three copies of the `ZL_test` sample under different
+  isolate numbers; kept for later multi-node tests): the Batch service accepted the pool; the
+  SSH port of each node timed out from this server, during boot and while the samples ran;
+  each node booted once, within a minute of its allocation, and ran one sample (no retry or
+  requeue); the three samples took 12.3 to 12.7 minutes; calls identical to run 352 for each
+  (`scripts/compare_pipeline_outputs.py`, 12 `.gd` files, with the isolate number in the file
+  paths mapped); the pool was at 0 nodes about 6 minutes after the last sample ended; pool and
+  job were then deleted. This is also the first run with more than one node on image 2.6.5.
+  The run was submitted from a shell in the web container with the function the Pipeline page
+  calls, not through the page's form. Not covered: the SSH check from a network outside
+  Azure, a pool above 100 nodes (the front-end port range is 2000 ports, see
+  `pool_network_configuration()`), the sizes `E4ds_v5` and `E8ds_v5`, and the upload of
+  results into ALEdb.
+
 ## 2026-12-14
 
 - **Batch pool VM image 2.6.4 → 2.6.5.** `AZURE_VIRTUAL_MACHINE_ID` in `.docker/one.env`
