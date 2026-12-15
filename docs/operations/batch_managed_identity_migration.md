@@ -141,7 +141,7 @@ become irrelevant to Batch.
   definition explicitly references a SAS URL signed by the old key
   (separate from auto-storage), this migration won't fix those. Audit
   the codebase for hand-built SAS URLs in `pipeline/azure_pipeline_util.py`
-  and `pipeline/batch_amp.py` — those may need their own conversion to MI
+  — those may need their own conversion to MI
   or AAD-based SAS (`generate_user_delegation_sas`).
 - **Same identity for user-subscription pool VMs?** The existing SP
   (`e4fccc0f-...`) authenticates the *pool VM creation* path. The Batch
