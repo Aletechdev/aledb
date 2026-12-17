@@ -1,8 +1,9 @@
 # Secret Rotation Runbook — Pre-Publish
 
 Sequenced commands for rotating the three Azure secrets (Storage key, Batch
-key, service-principal secret) and the SAS token, then committing the new
-values into the (private) `batch-amp` repo. The rotation itself is the
+key, service-principal secret) and the SAS token that the web app uses. The
+values live in files on the server, outside git; never commit one to any
+repo. The rotation itself is the
 verification — if we missed a consumer, rotating the old key surfaces the
 omission as 403s in logs. The parent audit + inventory is in
 [operations/audit_summary.md](operations/audit_summary.md).
@@ -16,8 +17,7 @@ dates, and identity GUIDs are safe to commit; never paste secret values or the
 
 Azure service principal — App Registration `e4fccc0f-8557-4534-82cd-bffe18ff2de9`,
 subscription `aee8556f-d2fd-4efd-a6bd-f341a90fa76e`. `AZURE_CLIENT_SECRET`
-consumers: `.docker/one.env` (aledb) and
-`/var/www/pipeline/batch-amp/src/config.py:SECRET` (dormant).
+is in `.docker/one.env`, read by `pipeline/config.py`.
 
 | Secret | Rotated | KeyId | Expires | Notes |
 |---|---|---|---|---|
@@ -29,21 +29,23 @@ then update the row above and delete the superseded KeyId
 
 ## Context
 
-Each secret has two simultaneous consumers:
+Where the web app keeps each secret. `pipeline/config.py` reads those in
+`.docker/one.env` and uses them to run the Azure Batch jobs:
 
-| Secret | Consumer 1 (aledb) | Consumer 2 (batch-amp, dormant) |
-|---|---|---|
-| Storage key | `.docker/one.env`, `/cfg/azure_aledata.{cfg,yaml}`, `/cfg/azure_pipeline_in.cfg`, `/cfg/azure_pipeline_out.cfg` | `/var/www/pipeline/batch-amp/src/config.py:_STORAGE_ACCOUNT_KEY` |
-| Batch key   | `.docker/one.env` | `/var/www/pipeline/batch-amp/src/config.py:_BATCH_ACCOUNT_KEY` |
-| SP secret   | `.docker/one.env` | `/var/www/pipeline/batch-amp/src/config.py:SECRET` |
-| SAS token (output container) | `/upload/.azure-env` | (none) |
+| Secret | Where |
+|---|---|
+| Storage key | `.docker/one.env`, `/cfg/azure_aledata.{cfg,yaml}`, `/cfg/azure_pipeline_in.cfg`, `/cfg/azure_pipeline_out.cfg` |
+| Batch key   | `.docker/one.env` |
+| SP secret   | `.docker/one.env` |
+| SAS token (output container) | `/upload/.azure-env` |
 
-batch-amp is dormant (no running process) but the user wants its source kept in
-sync with the rotated values for future use. batch-amp's commits get pushed
-manually to its private repo (`github.com/Aletechdev/batch-amp.git`).
-
-Confirmed via md5 comparison that aledb and batch-amp use **the same value**
-for each shared secret today.
+**A separate tool uses the same three secrets.** `batch-amp`
+(`github.com/Aletechdev/batch-amp`, private) is a command-line tool that runs
+on its own. The web app does not need it, and it is not part of this
+rotation. But a rotation stops every copy of it until the new values are in
+that copy's `.env` file, so tell the people who use it. How to set up the
+`.env` is in its README. Never write a secret into its `src/config.py`: git
+tracks that file.
 
 ## Prerequisites
 
@@ -124,7 +126,7 @@ NEW_KEY=$(az storage account keys renew \
 echo "new $STANDBY_KEYNAME captured, length: ${#NEW_KEY}"   # expect 88
 ```
 
-### 1c. Swap all six storage-key locations
+### 1c. Swap all five storage-key locations
 
 ```bash
 # aledb container env
@@ -139,14 +141,9 @@ sudo sed -i "s|^accountKey .*|accountKey $NEW_KEY|" \
 sudo sed -i "s|^\([[:space:]]*account-key:[[:space:]]*\).*|\1$NEW_KEY|" \
   /cfg/azure_aledata.yaml
 
-# batch-amp source (single-quoted in Python)
-sudo sed -i "s|^_STORAGE_ACCOUNT_KEY .*|_STORAGE_ACCOUNT_KEY = '$NEW_KEY'|" \
-  /var/www/pipeline/batch-amp/src/config.py
-
 # confirm replacements happened (no value printed)
 sudo grep -c "^AZURE_STORAGE_ACCOUNT_KEY=" /var/www/aledb/.docker/one.env
 sudo grep -c "^accountKey " /cfg/azure_aledata.cfg /cfg/azure_pipeline_in.cfg /cfg/azure_pipeline_out.cfg
-sudo grep -c "^_STORAGE_ACCOUNT_KEY" /var/www/pipeline/batch-amp/src/config.py
 ```
 
 ### 1d. Restart consumers
@@ -301,11 +298,9 @@ NEW_BATCH_KEY=$(az batch account keys renew \
   --key-name "$STANDBY_KEYNAME" --query "$STANDBY_KEYNAME" -o tsv)
 echo "new $STANDBY_KEYNAME captured, length: ${#NEW_BATCH_KEY}"
 
-# update both consumers
+# update the web app
 sudo sed -i "s|^AZURE_BATCH_ACCOUNT_KEY=.*|AZURE_BATCH_ACCOUNT_KEY=$NEW_BATCH_KEY|" \
   /var/www/aledb/.docker/one.env
-sudo sed -i "s|^_BATCH_ACCOUNT_KEY .*|_BATCH_ACCOUNT_KEY = '$NEW_BATCH_KEY'|" \
-  /var/www/pipeline/batch-amp/src/config.py
 
 # recreate aledb-web
 sudo docker-compose -f /var/www/aledb/docker-compose-prod-asgi-host-nginx.yml \
@@ -373,11 +368,9 @@ echo "new SP secret captured, length: ${#NEW_SP_SECRET}"   # expect ~32-40 chars
 # also capture the new credential's keyId so we know which is which when deleting later
 az ad app credential list --id "$SP_OBJECT_ID" --query '[].{keyId:keyId,start:startDateTime,end:endDateTime}' -o table
 
-# update both consumers
+# update the web app
 sudo sed -i "s|^AZURE_CLIENT_SECRET=.*|AZURE_CLIENT_SECRET=$NEW_SP_SECRET|" \
   /var/www/aledb/.docker/one.env
-sudo sed -i "s|^SECRET = .*|SECRET = \"$NEW_SP_SECRET\"|" \
-  /var/www/pipeline/batch-amp/src/config.py
 
 # recreate aledb-web
 sudo docker-compose -f /var/www/aledb/docker-compose-prod-asgi-host-nginx.yml \
@@ -598,23 +591,11 @@ And one final functional check: submit a real pipeline run end-to-end (pool
 creation, job submission, log retrieval) to exercise every Batch API call
 the SP makes.
 
-## batch-amp commit and push
-
-After Rotations 1–3, batch-amp's source has three new values. Commit and push:
-
-```bash
-cd /var/www/pipeline/batch-amp
-git diff src/config.py    # confirm only the three credential lines changed
-git add src/config.py
-git commit -m "chore: rotate Azure credentials (storage, batch, SP)"
-# push from your local terminal — same as aledb, the remote needs your creds
-git push
-```
-
 ## Post-rotation cleanup
 
 After all four rotations complete and logs are clean:
 
+- [ ] Tell the users of `batch-amp` that the keys changed (see [Context](#context)).
 - [ ] `sudo rm /var/www/aledb/core` — the secret strings in it are now dead.
       See [core_dump_audit.md](core_dump_audit.md) — also apply
       `ulimits: core: 0` from that doc before the cleanup to prevent recurrence.
