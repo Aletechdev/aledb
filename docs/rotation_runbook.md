@@ -1,9 +1,9 @@
 # Secret Rotation Runbook — Pre-Publish
 
 Sequenced commands for rotating the three Azure secrets (Storage key, Batch
-key, service-principal secret) and the SAS token, in the web app and in the
-`batch-amp` command-line tool. Neither keeps secrets in git: never commit a
-new value to any repo. The rotation itself is the
+key, service-principal secret) and the SAS token that the web app uses. The
+values live in files on the server, outside git; never commit one to any
+repo. The rotation itself is the
 verification — if we missed a consumer, rotating the old key surfaces the
 omission as 403s in logs. The parent audit + inventory is in
 [operations/audit_summary.md](operations/audit_summary.md).
@@ -17,8 +17,7 @@ dates, and identity GUIDs are safe to commit; never paste secret values or the
 
 Azure service principal — App Registration `e4fccc0f-8557-4534-82cd-bffe18ff2de9`,
 subscription `aee8556f-d2fd-4efd-a6bd-f341a90fa76e`. `AZURE_CLIENT_SECRET`
-consumers: `.docker/one.env` (aledb) and
-`/var/www/pipeline/batch-amp/.env` (dormant).
+is in `.docker/one.env`, read by `pipeline/config.py`.
 
 | Secret | Rotated | KeyId | Expires | Notes |
 |---|---|---|---|---|
@@ -30,25 +29,23 @@ then update the row above and delete the superseded KeyId
 
 ## Context
 
-Each secret has two simultaneous consumers:
+Where the web app keeps each secret. `pipeline/config.py` reads those in
+`.docker/one.env` and uses them to run the Azure Batch jobs:
 
-| Secret | Consumer 1 (aledb) | Consumer 2 (batch-amp, dormant) |
-|---|---|---|
-| Storage key | `.docker/one.env`, `/cfg/azure_aledata.{cfg,yaml}`, `/cfg/azure_pipeline_in.cfg`, `/cfg/azure_pipeline_out.cfg` | `/var/www/pipeline/batch-amp/.env`: `STORAGE_ACCOUNT_KEY` |
-| Batch key   | `.docker/one.env` | `/var/www/pipeline/batch-amp/.env`: `BATCH_ACCOUNT_KEY` |
-| SP secret   | `.docker/one.env` | `/var/www/pipeline/batch-amp/.env`: `AZURE_CLIENT_SECRET` |
-| SAS token (output container) | `/upload/.azure-env` | (none) |
+| Secret | Where |
+|---|---|
+| Storage key | `.docker/one.env`, `/cfg/azure_aledata.{cfg,yaml}`, `/cfg/azure_pipeline_in.cfg`, `/cfg/azure_pipeline_out.cfg` |
+| Batch key   | `.docker/one.env` |
+| SP secret   | `.docker/one.env` |
+| SAS token (output container) | `/upload/.azure-env` |
 
-batch-amp is dormant (no running process), but its settings are kept in sync
-with the rotated values for future use. Since 2026-08-14 it reads its secrets
-from a `.env` file in its own folder, which git ignores. Before that they were
-written in `src/config.py`, which git tracks. **Never write a secret into
-`src/config.py`.**
-
-aledb and batch-amp use **the same value** for each shared secret, under
-different names: `AZURE_STORAGE_ACCOUNT_KEY` and `AZURE_BATCH_ACCOUNT_KEY` in
-`.docker/one.env` are `STORAGE_ACCOUNT_KEY` and `BATCH_ACCOUNT_KEY` in
-batch-amp's `.env`. `AZURE_CLIENT_SECRET` has the same name in both.
+**A separate tool uses the same three secrets.** `batch-amp`
+(`github.com/Aletechdev/batch-amp`, private) is a command-line tool that runs
+on its own. The web app does not need it, and it is not part of this
+rotation. But a rotation stops every copy of it until the new values are in
+that copy's `.env` file, so tell the people who use it. How to set up the
+`.env` is in its README. Never write a secret into its `src/config.py`: git
+tracks that file.
 
 ## Prerequisites
 
@@ -104,31 +101,6 @@ BATCH_ACCOUNT=ale
 SP_OBJECT_ID=e4fccc0f-8557-4534-82cd-bffe18ff2de9
 ```
 
-### Check the batch-amp copy on the server
-
-Do this once before the first rotation. It prints no secret:
-
-```bash
-BATCH_AMP=/var/www/pipeline/batch-amp
-BATCH_AMP_ENV=$BATCH_AMP/.env
-
-# 1 = this copy reads .env; 0 = older copy with the secrets in src/config.py
-sudo grep -c "_require('AZURE_CLIENT_SECRET')" "$BATCH_AMP/src/config.py"
-
-# the .env file exists and has the three names (expect 3)
-sudo grep -cE "^(STORAGE_ACCOUNT_KEY|BATCH_ACCOUNT_KEY|AZURE_CLIENT_SECRET)=" "$BATCH_AMP_ENV"
-```
-
-- **1 and 3:** go on. The rotations below update this file.
-- **Anything else:** leave out the batch-amp commands in the rotations below.
-  Nothing on the server runs batch-amp, so the rotation is complete without
-  it. Afterwards, bring the copy up to date as described in
-  [batch-amp: check or set up its `.env`](#batch-amp-check-or-set-up-its-env).
-
-If there is no `.env` in the folder itself but one in `src/`, set
-`BATCH_AMP_ENV=$BATCH_AMP/src/.env` and run the second check again. batch-amp
-reads only the first file it finds, and looks in the folder itself first.
-
 ## Rotation 1 — Storage account key (key2 pattern)
 
 The leaked value is currently active (in use by all consumers). Standard
@@ -154,7 +126,7 @@ NEW_KEY=$(az storage account keys renew \
 echo "new $STANDBY_KEYNAME captured, length: ${#NEW_KEY}"   # expect 88
 ```
 
-### 1c. Swap all six storage-key locations
+### 1c. Swap all five storage-key locations
 
 ```bash
 # aledb container env
@@ -169,13 +141,9 @@ sudo sed -i "s|^accountKey .*|accountKey $NEW_KEY|" \
 sudo sed -i "s|^\([[:space:]]*account-key:[[:space:]]*\).*|\1$NEW_KEY|" \
   /cfg/azure_aledata.yaml
 
-# batch-amp (only if the check under Prerequisites gave 1 and 3)
-sudo sed -i "s|^STORAGE_ACCOUNT_KEY=.*|STORAGE_ACCOUNT_KEY=$NEW_KEY|" "$BATCH_AMP_ENV"
-
 # confirm replacements happened (no value printed)
 sudo grep -c "^AZURE_STORAGE_ACCOUNT_KEY=" /var/www/aledb/.docker/one.env
 sudo grep -c "^accountKey " /cfg/azure_aledata.cfg /cfg/azure_pipeline_in.cfg /cfg/azure_pipeline_out.cfg
-sudo grep -c "^STORAGE_ACCOUNT_KEY=" "$BATCH_AMP_ENV"
 ```
 
 ### 1d. Restart consumers
@@ -330,11 +298,9 @@ NEW_BATCH_KEY=$(az batch account keys renew \
   --key-name "$STANDBY_KEYNAME" --query "$STANDBY_KEYNAME" -o tsv)
 echo "new $STANDBY_KEYNAME captured, length: ${#NEW_BATCH_KEY}"
 
-# update both consumers
+# update the web app
 sudo sed -i "s|^AZURE_BATCH_ACCOUNT_KEY=.*|AZURE_BATCH_ACCOUNT_KEY=$NEW_BATCH_KEY|" \
   /var/www/aledb/.docker/one.env
-# batch-amp (only if the check under Prerequisites gave 1 and 3)
-sudo sed -i "s|^BATCH_ACCOUNT_KEY=.*|BATCH_ACCOUNT_KEY=$NEW_BATCH_KEY|" "$BATCH_AMP_ENV"
 
 # recreate aledb-web
 sudo docker-compose -f /var/www/aledb/docker-compose-prod-asgi-host-nginx.yml \
@@ -402,11 +368,9 @@ echo "new SP secret captured, length: ${#NEW_SP_SECRET}"   # expect ~32-40 chars
 # also capture the new credential's keyId so we know which is which when deleting later
 az ad app credential list --id "$SP_OBJECT_ID" --query '[].{keyId:keyId,start:startDateTime,end:endDateTime}' -o table
 
-# update both consumers
+# update the web app
 sudo sed -i "s|^AZURE_CLIENT_SECRET=.*|AZURE_CLIENT_SECRET=$NEW_SP_SECRET|" \
   /var/www/aledb/.docker/one.env
-# batch-amp (only if the check under Prerequisites gave 1 and 3)
-sudo sed -i "s|^AZURE_CLIENT_SECRET=.*|AZURE_CLIENT_SECRET=$NEW_SP_SECRET|" "$BATCH_AMP_ENV"
 
 # recreate aledb-web
 sudo docker-compose -f /var/www/aledb/docker-compose-prod-asgi-host-nginx.yml \
@@ -627,57 +591,11 @@ And one final functional check: submit a real pipeline run end-to-end (pool
 creation, job submission, log retrieval) to exercise every Batch API call
 the SP makes.
 
-## batch-amp: check or set up its `.env`
-
-There is nothing to commit in batch-amp after a rotation: git ignores `.env`.
-
-**If you updated `.env` in the rotations**, check that each value is the same
-as in the web app. This prints no secret:
-
-```bash
-ONE_ENV=/var/www/aledb/.docker/one.env
-BATCH_AMP=/var/www/pipeline/batch-amp
-BATCH_AMP_ENV=$BATCH_AMP/.env        # or $BATCH_AMP/src/.env, see Prerequisites
-
-value() { sudo grep "^$2=" "$1" | cut -d= -f2- | tr -d "\"'"; }
-same() {
-  a=$(value "$ONE_ENV" "$1"); b=$(value "$BATCH_AMP_ENV" "$2")
-  if [ -n "$a" ] && [ "$a" = "$b" ]; then echo "$2: same"; else echo "$2: DIFFERENT or empty"; fi
-  unset a b
-}
-same AZURE_STORAGE_ACCOUNT_KEY STORAGE_ACCOUNT_KEY
-same AZURE_BATCH_ACCOUNT_KEY   BATCH_ACCOUNT_KEY
-same AZURE_CLIENT_SECRET       AZURE_CLIENT_SECRET
-
-# batch-amp finds every setting it needs (checks the names, not the values)
-(cd "$BATCH_AMP/src" && sudo python3 -B -c "import config; print('OK')")
-
-# no secret has ended up in a tracked file: expect no line for src/config.py
-sudo git -C "$BATCH_AMP" status --short
-```
-
-**If the copy on the server is older or has no `.env`:**
-
-1. Look at `sudo git -C /var/www/pipeline/batch-amp status --short` first. If it
-   lists `src/config.py`, the change is probably an old key written into the
-   file. Do not commit it and do not print the difference (it shows the key).
-   Discard it with `sudo git -C /var/www/pipeline/batch-amp restore src/config.py`.
-2. Update the copy to the current `main` of the private repo
-   `github.com/Aletechdev/batch-amp`.
-3. Copy `.env.example` to `.env`, run `chmod 600 .env`, and fill in the values.
-   They are in `.docker/one.env` of the web app; the table under
-   [Context](#context) gives the names. The README of batch-amp describes the
-   same setup.
-4. Run the check above.
-
-A variable that is already set in your shell wins over the one in `.env`. If
-batch-amp still uses an old value, look for an `export` in the shell you start
-it from.
-
 ## Post-rotation cleanup
 
 After all four rotations complete and logs are clean:
 
+- [ ] Tell the users of `batch-amp` that the keys changed (see [Context](#context)).
 - [ ] `sudo rm /var/www/aledb/core` — the secret strings in it are now dead.
       See [core_dump_audit.md](core_dump_audit.md) — also apply
       `ulimits: core: 0` from that doc before the cleanup to prevent recurrence.
@@ -700,9 +618,6 @@ If the rotation goes sideways mid-sequence:
 - **Container won't start (KeyError on import):** check
   `sudo docker exec aledb-web env | grep AZURE_` — env_file changes
   require `--force-recreate`, not `restart`.
-- **batch-amp stops with `Missing required environment variable`:** its `.env`
-  is missing or lacks that name. See
-  [batch-amp: check or set up its `.env`](#batch-amp-check-or-set-up-its-env).
 - **Blobfuse mount stuck:** `sudo fusermount -u -z <mount>` (lazy unmount),
   then re-mount. If still stuck, `sudo umount -l <mount>`.
 - **Storage rotation made `output` mount fail but you already rotated the old
