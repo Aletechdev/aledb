@@ -93,7 +93,7 @@
                             <a href="{% url 'accounts:logout' %}" class="small">&nbsp;&nbsp;&nbsp;Logout</a>
                         </li>
                         <li>
-                            <a href="/admin/password_change/" class="small">&nbsp;&nbsp;&nbsp;Change Password</a>
+                            <a href="{% url 'accounts:password_change' %}" class="small">&nbsp;&nbsp;&nbsp;Change Password</a>
                         </li>
                         </li>
                     {% else %}
